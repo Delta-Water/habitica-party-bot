@@ -11,11 +11,20 @@ Lightweight Python automation for managing a Habitica party: member activity che
 ## Key Features
 
 - **Batched API & Rate-Limit Compliance**: Fetches all party members' activity and Inn sleep status in one request (`includeAllPublicFields=true`) with throttling and `429 Retry-After` backoff.
-- **Inactivity Cleanup with Triple Protection**: Defaults to `30` days (`60` days while resting in the Inn) and always excludes the bot itself, the current party leader, and IDs listed in `HABITICA_EXEMPT_USER_IDS`.
+- **Inactivity Cleanup with Triple Protection**: Defaults to `30` days (`60` days while **Pause Damage / Rest in the Inn** is enabled) and always excludes the bot itself, the current party leader, and IDs listed in `HABITICA_EXEMPT_USER_IDS`.
 - **Invite Queue Reconciliation & Recruiting**: Tracks invitations in `state/invite_queue.json`, resolves joined (with a welcome message), joined-other-party, deleted-account (`404`), and declined/expired invites, and invites eligible `looking-for-party` players safely within party limits.
 - **Bounded Self-Service PM Auto-Reinvite**: Polls `GET /api/v3/inbox/messages` so previously removed members can send any PM to receive a fresh invite automatically—protected by first-run inbox watermarking, a 180-day allowlist window, max auto-rejoin cap (`2`), 24h per-user cooldown, other-party checks, and capacity guards.
-- **Quest Automation & Bot Hygiene**: Keeps the bot resting in the Inn, auto-rejects pending quest invites for the bot so it never stalls quests, and optionally force-starts quests on schedule (e.g., `15:00 UTC` deadline or 10h early-start once today's active members have responded).
+- **Bot Quest Hygiene (Optional Auto Force-Start)**: Keeps the bot resting in the Inn and auto-rejects pending quest invites for the bot so it never stalls quests. Automatic quest force-start (`HABITICA_AUTO_FORCE_START_QUEST`) is **disabled by default** to preserve member participation, and can be enabled in `.env` if desired.
 - **Daily Description Updates & Sanitized Logging**: Renders the daily quote (with fallback) and human-only member activity board (marking `(Resting)`), with rotating logs that redact sensitive HTTP headers.
+
+## Resting in the Inn (Pause Damage)
+
+Habitica's former **Rest in the Inn** feature is now labeled **Pause Damage** in the UI, backed by `preferences.sleep` in the API:
+
+- **How members enable it**: Go to **Settings → Site → Pause Damage** in Habitica web/app (API endpoint: `POST /api/v3/user/sleep`). Missed Dailies will not deal self-damage or boss damage to the party while enabled.
+- **Bot behavior**:
+  - The bot keeps itself sleeping via `HABITICA_BOT_KEEP_IN_INN=true`.
+  - Sleeping members receive the extended `HABITICA_RESTING_INACTIVE_DAYS=60` grace period (set to `30` to disable) and are marked `(Resting)` in the Member Activity board.
 
 ## Quick Start
 
@@ -42,7 +51,7 @@ Lightweight Python automation for managing a Habitica party: member activity che
 3. **Recommended Schedule**
 
    - **Daily** (e.g. `00:00 UTC`): `python start.py` (`manage_members.py` + `update_description.py`)
-   - **Every 15 minutes**: `python scripts/poll_party.py` (bot Inn/quest hygiene, auto quest force-start, PM auto-reinvite; only 2 GET requests when idle)
+   - **Every 15 minutes**: `python scripts/poll_party.py` (bot Inn/quest hygiene, PM auto-reinvite, and optional auto quest force-start; only 2 GET requests when idle)
 
 4. **Run Tests**
 

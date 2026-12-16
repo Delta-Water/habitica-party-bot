@@ -8,11 +8,11 @@ Feel free to share your progress, swap tips, or ask questions in party chat—le
 
 ## 规则 · Rules :traffic_light:
 
-- **Quest Start Time**: Normally, we start the next quest automatically at **15:00 UTC** after the invitation has been open for at least 12 hours (and at most 24 hours).
-- **Early Start**: To keep quests moving smoothly, once an invitation has been open for 10+ hours, the party bot may start it early if all (or almost all) members who logged in that day have already responded. Keep an eye on quest completion if you want to be sure not to miss the next one.
+- **Quest Start Time**: Normally, we start the next quest at **15:00 UTC** on the day after the previous quest finishes.
+- **Early Start**: To keep quests moving smoothly, once an invitation has been open for 10+ hours, the quest may be started early if only a small number of members who already logged in that day have not yet joined. Keep an eye on quest completion if you want to be sure not to miss the next one.
 - **Starting Quests**: Anyone is welcome to initiate a quest. If you start a multi-part questline, please complete the series in order; once a series is finished, feel free to pick whichever quest you like.
 - **Activity Check**: We only check your **last active timestamp** to see whether you are still using Habitica, so there's no pressure around damage or daily output.
-- **Inactivity Policy & Resting in the Inn**: Members who have not logged in for **30 days (1 month)** will be removed automatically to keep party slots open for active adventurers. Members resting in the Inn receive an extended **60-day** grace period.
+- **Inactivity Policy & Resting in the Inn**: Members who have not logged in for **30 days (1 month)** will be removed automatically to keep party slots open for active adventurers. Members with **Pause Damage / Rest in the Inn** enabled (*Settings → Site → Pause Damage*) receive an extended **60-day** grace period.
 - **Rejoining Anytime**: If you are removed after a break and later return to Habitica, simply send any private message to the party bot and it will automatically send you a fresh party invitation whenever a spot is available.
 
 ## 附录 · Appendix :four_leaf_clover:

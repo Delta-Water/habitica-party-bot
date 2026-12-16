@@ -11,12 +11,21 @@
 ## 主要功能
 
 - **批量接口与合规限流**：通过 `GET /api/v3/groups/party/members?includeAllPublicFields=true` 单次拉取全部成员活跃与旅馆状态，内置请求节流与 `429 Retry-After` 自动退避。
-- **不活跃清理与三重防误踢**：默认超过 `30` 天未活跃自动移除，旅馆休息（Resting in the Inn）成员享有 `60` 天宽限期；自动排除机器人自身、当前小队队长与 `HABITICA_EXEMPT_USER_IDS` 白名单。
+- **不活跃清理与三重防误踢**：默认超过 `30` 天未活跃自动移除，开启「暂停伤害 / 旅馆休息」的成员享有 `60` 天宽限期；自动排除机器人自身、当前小队队长与 `HABITICA_EXEMPT_USER_IDS` 白名单。
 - **邀请队列对账、迎新与自动拉新**：通过 `state/invite_queue.json` 自动收敛已加入（发送简短欢迎）、已入他队、已注销（404）与已失效邀请，安全邀请 `looking-for-party` 玩家。
 - **私信自助重邀（防滥用有界设计）**：轮询 `GET /api/v3/inbox/messages`，被移除老成员发送任意私信即可自动重发小队邀请；内置首次运行水位线、180 天有效期、单人最多自动重入 2 次、24 小时冷却、他队检测与满员保护。
-- **机器人防卡副本与自动发车**：自动维持机器人常驻旅馆并自动拒绝待表态副本邀请；支持按规则（默认次日 `15:00 UTC` 或满 `10` 小时且当日活跃成员基本表态完毕）自动 `force-start` 副本。
+- **机器人防卡副本（可选自动发车）**：自动维持机器人常驻旅馆并自动拒绝待表态副本邀请，避免机器人阻断副本自动开启；自动 `force-start` 副本发车**默认关闭**（留给成员主导以保留参与感），如需开启可在 `.env` 设置 `HABITICA_AUTO_FORCE_START_QUEST=true`。
 - **每日更新小队简介**：拉取每日一句（含内置降级文案）并更新真实成员活跃榜（自动隐藏机器人自身，标注 `(Resting)`）。
 - **日志轮转与敏感头脱敏**：日志自动轮转，响应错误日志自动脱敏 `Set-Cookie`、`x-api-key` 等敏感头。
+
+## 旅馆休息（Pause Damage）说明
+
+Habitica 早期称为 **Rest in the Inn（在旅馆休息）**，现界面已更名为 **Pause Damage（暂停伤害）**，底层 API 字段仍为 `preferences.sleep`：
+
+- **成员如何开启**：在 Habitica 网页端或 App 进入 **Settings（设置）→ Site（网站 / 通用设置）→ Pause Damage（暂停伤害）** 开启即可（API 对应 `POST /api/v3/user/sleep`）。开启后未完成每日任务不会扣血或连累小队吃 Boss 伤害。
+- **机器人侧行为**：
+  - 机器人自身由 `HABITICA_BOT_KEEP_IN_INN=true` 每日自动保持休眠状态；
+  - 处于休眠状态的成员不活跃阈值默认放宽至 `HABITICA_RESTING_INACTIVE_DAYS=60` 天（设为 `30` 即可与普通成员一致），并在小队活跃榜标注 `(Resting)`。
 
 ## 快速开始
 
@@ -43,7 +52,7 @@
 3. **运行与定时调度建议**
 
    - **每日任务**（如每天 `00:00 UTC`）：执行 `python start.py`（顺序运行 `manage_members.py` 与 `update_description.py`）。
-   - **周期轮询**（如每 15 分钟）：执行 `python scripts/poll_party.py`（机器人旅馆/副本防卡、自动副本发车、私信自助重邀；空闲时仅消耗 2 次 GET）。
+   - **周期轮询**（如每 15 分钟）：执行 `python scripts/poll_party.py`（机器人旅馆/副本防卡、私信自助重邀，以及可选的自动副本发车；空闲时仅消耗 2 次 GET）。
 
 4. **运行单元测试**
 

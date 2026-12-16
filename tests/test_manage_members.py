@@ -30,6 +30,7 @@ from scripts.manage_members import (
     reconcile_invite_queue,
 )
 from scripts.poll_party import (
+    AUTO_FORCE_START_QUEST,
     check_reinvite_eligibility,
     compute_quest_deadline,
     extract_new_incoming_messages,
@@ -262,6 +263,9 @@ class ManageMembersTests(unittest.TestCase):
 
 
 class PollPartyTests(unittest.TestCase):
+    def test_auto_force_start_quest_defaults_to_disabled(self) -> None:
+        self.assertFalse(AUTO_FORCE_START_QUEST)
+
     def test_compute_quest_deadline_respects_min_and_max_wait(self) -> None:
         # Invited at 14:30 UTC -> 15:00 UTC same day is too soon (<12h), so next day 15:00 UTC capped at +24h (14:30)
         seen_late = datetime(2026, 12, 16, 14, 30, 0, tzinfo=timezone.utc)

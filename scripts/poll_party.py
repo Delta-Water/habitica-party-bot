@@ -111,7 +111,7 @@ BOT_AUTO_REJECT_QUESTS = parse_bool_env(
     os.getenv("HABITICA_BOT_AUTO_REJECT_QUESTS"), default=True
 )
 AUTO_FORCE_START_QUEST = parse_bool_env(
-    os.getenv("HABITICA_AUTO_FORCE_START_QUEST"), default=True
+    os.getenv("HABITICA_AUTO_FORCE_START_QUEST"), default=False
 )
 QUEST_TARGET_UTC_HOUR = parse_positive_int_env(
     os.getenv("HABITICA_QUEST_TARGET_UTC_HOUR"), 15
