@@ -4,61 +4,48 @@
 
 </div>
 
-# Habitica Party Management Tool
+# Habitica Party Bot
 
-This project provides an automated solution for managing Habitica parties, featuring member activity detection, automatic invitations for new members, automatic removal of long-term inactive members, and daily automatic updates of party descriptions. By interacting with the Habitica API through Python scripts, it significantly enhances party management efficiency.
+Lightweight Python automation for managing a Habitica party: member activity checks with Resting-in-the-Inn grace periods, invite queue reconciliation and recruiting, bounded self-service PM re-invitations for removed members, bot quest-blocking prevention & auto quest force-start, and daily party description updates.
 
 ## Key Features
 
-- **Automatic Party Description Updates**: Retrieves the "Golden Mountain Daily Quote" daily and automatically updates the party description with member activity status information.
-- **Member Activity Detection**: Regularly checks the last login time of party members and automatically identifies long-term inactive members.
-- **Automatic Removal of Inactive Members**: Automatically sends private messages to members who have not logged in for a set period and removes them from the party.
-- **Automatic Invitation of New Members**: Automatically searches for users looking for a party and sends party invitations.
-- **More Features Continuously Updated**
-- **Comprehensive Logging**: All operations are recorded with detailed logs for easy tracking and troubleshooting.
+- **Batched API & Rate-Limit Compliance**: Fetches all party members' activity and Inn sleep status in one request (`includeAllPublicFields=true`) with throttling and `429 Retry-After` backoff.
+- **Inactivity Cleanup with Triple Protection**: Defaults to `30` days (`60` days while resting in the Inn) and always excludes the bot itself, the current party leader, and IDs listed in `HABITICA_EXEMPT_USER_IDS`.
+- **Invite Queue Reconciliation & Recruiting**: Tracks invitations in `state/invite_queue.json`, resolves joined (with a welcome message), joined-other-party, deleted-account (`404`), and declined/expired invites, and invites eligible `looking-for-party` players safely within party limits.
+- **Bounded Self-Service PM Auto-Reinvite**: Polls `GET /api/v3/inbox/messages` so previously removed members can send any PM to receive a fresh invite automatically—protected by first-run inbox watermarking, a 180-day allowlist window, max auto-rejoin cap (`2`), 24h per-user cooldown, other-party checks, and capacity guards.
+- **Quest Automation & Bot Hygiene**: Keeps the bot resting in the Inn, auto-rejects pending quest invites for the bot so it never stalls quests, and optionally force-starts quests on schedule (e.g., `15:00 UTC` deadline or 10h early-start once today's active members have responded).
+- **Daily Description Updates & Sanitized Logging**: Renders the daily quote (with fallback) and human-only member activity board (marking `(Resting)`), with rotating logs that redact sensitive HTTP headers.
 
 ## Quick Start
 
-1. **Clone the Project**
-   
-2. **Install Dependencies**  
-   Python 3.8 or higher is recommended.  
-   Run the following command to install dependencies:  
+1. **Install dependencies** (Python 3.10+ recommended)
+
    ```bash
    pip install -r requirements.txt
    ```
 
-3. **Configure Environment Variables**  
-   Store your Habitica User ID and API Key in the repository root `.env` file. For backward compatibility, `./scripts/.env` is still supported, but the root `.env` takes precedence:  
+2. **Configure environment variables**
+
+   Copy `.env.example` to `.env` in the repository root:
+
+   ```env
+   HABITICA_USER_ID=your-bot-user-id
+   HABITICA_API_KEY=your-bot-api-key
+   HABITICA_INACTIVE_DAYS=30
+   HABITICA_RESTING_INACTIVE_DAYS=60
+   HABITICA_EXEMPT_USER_IDS=protected-user-id-1,protected-user-id-2
    ```
-   HABITICA_USER_ID=Your User ID
-   HABITICA_API_KEY=Your API Key
+
+   > **Leader Permission Note**: Habitica requires **party leader** permission to edit the party description, remove members, cancel pending invites, and force-start quests. Transfer leadership to the bot account and list your personal user ID in `HABITICA_EXEMPT_USER_IDS`.
+
+3. **Recommended Schedule**
+
+   - **Daily** (e.g. `00:00 UTC`): `python start.py` (`manage_members.py` + `update_description.py`)
+   - **Every 15 minutes**: `python scripts/poll_party.py` (bot Inn/quest hygiene, auto quest force-start, PM auto-reinvite; only 2 GET requests when idle)
+
+4. **Run Tests**
+
+   ```bash
+   python -m unittest discover -s tests -v
    ```
-
-4. **Run the Scripts**  
-   - Automated execution:  
-      Use third-party scheduling tools on the target system to run.
-   - Manual Execution:  
-     - Manage Members (Remove inactive members and invite new ones):  
-       ```bash
-       python scripts/manage_members.py
-       ```
-     - Update Party Description:  
-       ```bash
-       python scripts/update_description.py
-       ```
-
-5. **Customize Message Templates**  
-   Modify the party description templates and the messages sent when removing members in the `./documents/` directory as needed.
-
-## Logging and Debugging
-
-All operation logs are saved in the `logs` directory for easy viewing and troubleshooting.
-
-## Contributing
-
-We welcome improvements through Issues or Pull Requests. All contributions must comply with the project's existing license agreement.
-
-## Contact
-
-If you have any questions or suggestions, please contact us via GitHub Issues.

@@ -6,3 +6,5 @@ __pycache__/
 scripts/.env
 
 logs/*.log
+logs/*.log.*
+state/*.json

@@ -1,127 +1,125 @@
+from __future__ import annotations
+
 import os
-from dotenv import load_dotenv
+from datetime import timedelta
+from typing import Any
+
 import requests
-import json
-from datetime import datetime, timezone
-import logging
-from logging.handlers import RotatingFileHandler
-import time
-from pathlib import Path
 
-# 设置日志
-logger = logging.getLogger('habitica_update_description')
-logger.setLevel(logging.DEBUG)
+try:
+    from scripts.habitica_common import (
+        DOCUMENTS_DIR,
+        build_habitica_headers,
+        calculate_duration,
+        extract_last_login,
+        extract_party_leader_id,
+        extract_user_id,
+        extract_user_name,
+        fetch_party_info,
+        fetch_party_members_full,
+        get_json_response,
+        is_member_resting,
+        load_environment,
+        log_response_error,
+        parse_bool_env,
+        rate_limited_request as _rate_limited_request,
+        setup_logger,
+        utc_now,
+        validate_credentials,
+    )
+except ImportError:
+    from habitica_common import (
+        DOCUMENTS_DIR,
+        build_habitica_headers,
+        calculate_duration,
+        extract_last_login,
+        extract_party_leader_id,
+        extract_user_id,
+        extract_user_name,
+        fetch_party_info,
+        fetch_party_members_full,
+        get_json_response,
+        is_member_resting,
+        load_environment,
+        log_response_error,
+        parse_bool_env,
+        rate_limited_request as _rate_limited_request,
+        setup_logger,
+        utc_now,
+        validate_credentials,
+    )
 
-handler = RotatingFileHandler('./logs/update_description.log', maxBytes=1024*1024, backupCount=1)
-handler.setLevel(logging.DEBUG)
-handler.setFormatter(logging.Formatter('%(asctime)s - %(levelname)s - %(message)s'))
-
-console_handler = logging.StreamHandler()
-console_handler.setLevel(logging.INFO)
-console_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
-
-logger.addHandler(handler)
-logger.addHandler(console_handler)
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-ROOT_ENV_PATH = BASE_DIR / ".env"
-LEGACY_ENV_PATH = BASE_DIR / "scripts" / ".env"
-
-
-def load_environment():
-    # Keep supporting the original scripts/.env location while preferring repo-root .env.
-    load_dotenv(LEGACY_ENV_PATH, override=False)
-    load_dotenv(ROOT_ENV_PATH, override=True)
-
+logger = setup_logger("habitica_update_description", "update_description.log")
 
 load_environment()
 HABITICA_USER_ID = os.getenv("HABITICA_USER_ID")
 HABITICA_API_KEY = os.getenv("HABITICA_API_KEY")
+HIDE_BOT_IN_DESCRIPTION = parse_bool_env(
+    os.getenv("HABITICA_HIDE_BOT_IN_DESCRIPTION"), default=True
+)
 
-# 全局变量
-last_request_time = 0
-request_interval = 2  # 默认请求间隔为1秒
-
-
-def rate_limited_request(method, url, **kwargs):
-    global last_request_time
-    wait_time = max(0, request_interval - (time.time() - last_request_time))
-    if wait_time > 0:
-        # logger.debug(f"Rate limit enforced, waiting for {wait_time:.2f} seconds.")
-        time.sleep(wait_time)
-    response = method(url, **kwargs)
-    last_request_time = time.time()
-    logger.debug(f"Request: {method} {url}")
-    return response
+BRIEF_DESCRIPTION_PATH = DOCUMENTS_DIR / "brief_description.md"
+FALLBACK_QUOTE_CONTENT = "Existence precedes essence — make today count."
+FALLBACK_QUOTE_TRANSLATION = "存在先于本质，认真度过今天。"
 
 
-def get_json_response(response):
-    try:
-        return response.json()
-    except json.JSONDecodeError:
-        logger.error("Invalid JSON response received.")
-        return None
+def rate_limited_request(method: Any, url: str, **kwargs: Any) -> requests.Response | None:
+    return _rate_limited_request(method, url, logger, **kwargs)
 
 
-def log_response_error(response, action):
-    logger.error(f"{action} failed: Status code {response.status_code}\nHeaders: {response.headers}\nText: {response.text}")
-
-
-def get_daily_sentence():
+def get_daily_sentence() -> dict[str, Any]:
     url = "https://sentence.iciba.com/?c=dailysentence&m=getTodaySentence"
     response = rate_limited_request(requests.get, url)
-    if response:
-        return get_json_response(response)
-    else:
-        log_response_error(response, "Getting party data")
-        return {}
+    if response is not None and response.status_code == 200:
+        return get_json_response(response, logger)
+
+    log_response_error(response, "Fetching daily sentence", logger)
+    return {}
 
 
-def get_habitica_party_data(headers):
-    url = "https://habitica.com/api/v3/groups/party/members"
-    response = rate_limited_request(requests.get, url, headers=headers)
+def get_habitica_party_data(
+    headers: dict[str, str],
+    own_user_id: str | None = HABITICA_USER_ID,
+    hide_bot: bool = HIDE_BOT_IN_DESCRIPTION,
+) -> list[dict[str, Any]]:
+    members = fetch_party_members_full(headers, logger)
+    data: list[dict[str, Any]] = []
 
-    if response and response.status_code == 200:
-        data = []
-        members = get_json_response(response).get('data', [])
-        for member in members:
-            member_data = get_member_details(member, headers)
-            if member_data:
-                data.append(member_data)
-        return data
-    else:
-        log_response_error(response, "Getting party data")
-        return []
+    for member in members:
+        member_id = extract_user_id(member)
+        if not member_id:
+            continue
+        if hide_bot and own_user_id and member_id == own_user_id:
+            continue
 
+        last_login = extract_last_login(member)
+        if not last_login:
+            logger.warning(
+                "Skipping member %s in description because last login timestamp is missing.",
+                member_id,
+            )
+            continue
 
-def get_member_details(member, headers):
-    member_id = member['id']
-    url = f'https://habitica.com/api/v3/members/{member_id}'
-    member_response = rate_limited_request(requests.get, url, headers=headers)
-    if member_response and member_response.status_code == 200:
-        member_details = get_json_response(member_response).get('data', {})
-        last_login = member_details['auth']['timestamps']['updated']
         duration = calculate_duration(last_login)
-        since_last_login = format_duration(duration)
-        return {"name": member['profile']['name'], "last_login": last_login, "duration": duration, "since_last_login": since_last_login}
-    else:
-        log_response_error(member_response, "Getting details for member")
-        return None
+        data.append(
+            {
+                "name": extract_user_name(member, member_id),
+                "last_login": last_login,
+                "duration": duration,
+                "since_last_login": format_duration(duration),
+                "resting": is_member_resting(member),
+            }
+        )
+    return data
 
 
-def calculate_duration(last_login_time_str):
-    last_login_time = datetime.strptime(last_login_time_str, "%Y-%m-%dT%H:%M:%S.%fZ")
-    last_login_time = last_login_time.replace(tzinfo=timezone.utc)
-    current_time = datetime.now(timezone.utc)
-    return current_time - last_login_time
-
-
-def format_duration(duration):
-    days = duration.days
-    hours, remainder = divmod(duration.seconds, 3600)
+def format_duration(duration: timedelta) -> str:
+    total_seconds = max(0, int(duration.total_seconds()))
+    days, remainder = divmod(total_seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
     minutes, _ = divmod(remainder, 60)
 
-    time_parts = []
+    time_parts: list[str] = []
     if days:
         time_parts.append(f"{days}d")
     if hours:
@@ -129,49 +127,106 @@ def format_duration(duration):
     if minutes:
         time_parts.append(f"{minutes}m")
 
-    return ' '.join(time_parts) if time_parts else "just now"
+    return " ".join(time_parts) if time_parts else "just now"
 
 
-def format_current_time():
-    return datetime.now(timezone.utc).strftime('%m-%d %I:%M %p, %Z')
+def format_member_activity_line(index: int, item: dict[str, Any]) -> str:
+    suffix = " (Resting)" if item.get("resting") else ""
+    return f"{index}. {item['name']}: {item['since_last_login']}{suffix}"
 
 
-def update_party_description(content, translation, members_str, time_str, headers):
+def format_current_time() -> str:
+    return utc_now().strftime("%Y-%m-%d %H:%M UTC")
+
+
+def resolve_daily_quote(daily_sentence: dict[str, Any]) -> tuple[str, str]:
+    content = str(daily_sentence.get("content") or "").strip()
+    translation = str(daily_sentence.get("note") or "").strip()
+    if not content and not translation:
+        return FALLBACK_QUOTE_CONTENT, FALLBACK_QUOTE_TRANSLATION
+    return content or FALLBACK_QUOTE_CONTENT, translation
+
+
+def render_party_description(
+    content: str, translation: str, members_str: str, time_str: str
+) -> str:
+    template = BRIEF_DESCRIPTION_PATH.read_text(encoding="utf-8")
+    rendered = template.format(
+        content=content,
+        translation=translation,
+        members_str=members_str,
+        time_str=time_str,
+    )
+    if not translation:
+        rendered = rendered.replace("\n\n> \n", "\n")
+    return rendered
+
+
+def update_party_description(
+    content: str,
+    translation: str,
+    members_str: str,
+    time_str: str,
+    headers: dict[str, str],
+) -> bool:
     url = "https://habitica.com/api/v3/groups/party"
     try:
-        with open("documents/brief_description.md", "r") as f:
-            template = f.read()
-        description = template.format(content=content, translation=translation, members_str=members_str, time_str=time_str)
-        data = {"description": description}
-
-        response = rate_limited_request(requests.put, url, headers=headers, json=data)
-        if response:
+        description = render_party_description(
+            content, translation, members_str, time_str
+        )
+        response = rate_limited_request(
+            requests.put,
+            url,
+            headers=headers,
+            json={"description": description},
+        )
+        if response is not None and response.status_code == 200:
             logger.info("Party description updated successfully.")
-        else:
-            log_response_error(response, "Getting party data")
-    except Exception as e:
-        logger.error(f"An error occurred while updating the party description: {e}")
+            return True
+        if response is not None and response.status_code in (401, 403):
+            logger.warning(
+                "Updating party description requires party leader permission (status=%s).",
+                response.status_code,
+            )
+            return False
+        log_response_error(response, "Updating party description", logger)
+        return False
+    except Exception as exc:
+        logger.error("An error occurred while updating the party description: %s", exc)
+        return False
 
 
-def main():
+def main() -> None:
+    validate_credentials(HABITICA_USER_ID, HABITICA_API_KEY)
     logger.info("Starting Habitica party management script: update_description.")
 
-    headers = {
-        "x-api-user": HABITICA_USER_ID,
-        "x-api-key": HABITICA_API_KEY,
-        "x-client": HABITICA_USER_ID + "-AutomatePartyManagement",
-        "Content-Type": "application/json"
-    }
+    headers = build_habitica_headers(HABITICA_USER_ID, HABITICA_API_KEY)
+
+    party_info = fetch_party_info(headers, logger)
+    party_leader_id = extract_party_leader_id(party_info)
+    if party_leader_id and party_leader_id != HABITICA_USER_ID:
+        logger.warning(
+            "Current account (%s) is not the party leader (%s). "
+            "Skipping party description update because Habitica requires leader permission.",
+            HABITICA_USER_ID,
+            party_leader_id,
+        )
+        return
 
     daily_sentence = get_daily_sentence()
-    content = daily_sentence.get('content', '')
-    translation = daily_sentence.get('note', '')
+    content, translation = resolve_daily_quote(daily_sentence)
 
-    members_list = sorted(get_habitica_party_data(headers), key=lambda x: x['duration'])
-    members_str = '\n\n'.join(
-        f"{index + 1}. {item['name']}:  {item['since_last_login']}" for index, item in enumerate(members_list)
+    members_list = sorted(
+        get_habitica_party_data(headers), key=lambda item: item["duration"]
     )
+    if not members_list:
+        logger.warning("No member activity data fetched; skipping description update.")
+        return
 
+    members_str = "\n\n".join(
+        format_member_activity_line(index + 1, item)
+        for index, item in enumerate(members_list)
+    )
     time_str = format_current_time()
 
     update_party_description(content, translation, members_str, time_str, headers)

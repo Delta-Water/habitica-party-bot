@@ -1,7 +1,5 @@
-#### Hi, {name}.
+#### Hi {name},
 
-I'm sorry, but we've decided to remove you from the party because you haven't been online for 4 days.
+You have been removed from our Habitica party because you haven't been active for {inactive_days} days.
 
-If you want to rejoin us, please contact the mailbox in my profile. (It is invalid to send a private message!)
-
-#### by [`Delta-Water`](https://github.com/Delta-Water/habitica-party-auto-management/)
+Thank you for adventuring with us! Whenever you return to Habitica and would like to rejoin, simply send any private message to this bot account and it will automatically send you a new party invitation whenever a spot is available.

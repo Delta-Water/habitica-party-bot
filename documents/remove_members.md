@@ -1,7 +1,3 @@
-#### Here is a removed member: 
+#### Member Removed
 
-[{name}](https://habitica.com/profile/{id})
-
-#### Reason: Not logged in for 4 days.
-
-#### Powered by [`Delta-Water`](https://github.com/Delta-Water/habitica-party-auto-management/)
+[{name}](https://habitica.com/profile/{id}) has been removed after {inactive_days} days of inactivity.
