@@ -8,6 +8,7 @@ import requests
 
 try:
     from scripts.habitica_common import (
+        DOCUMENTS_DIR,
         PARTY_MEMBER_LIMIT,
         STATE_DIR,
         build_habitica_headers,
@@ -16,6 +17,7 @@ try:
         extract_party_leader_id,
         extract_user_id,
         extract_user_name,
+        extract_username,
         fetch_current_party_invites,
         fetch_member_profile_with_status,
         fetch_party_info,
@@ -30,6 +32,7 @@ try:
         parse_positive_int_env,
         rate_limited_request as _rate_limited_request,
         save_json_state,
+        send_party_chat_message,
         send_party_invite,
         send_private_message,
         setup_logger,
@@ -51,6 +54,7 @@ try:
     )
 except ImportError:
     from habitica_common import (
+        DOCUMENTS_DIR,
         PARTY_MEMBER_LIMIT,
         STATE_DIR,
         build_habitica_headers,
@@ -59,6 +63,7 @@ except ImportError:
         extract_party_leader_id,
         extract_user_id,
         extract_user_name,
+        extract_username,
         fetch_current_party_invites,
         fetch_member_profile_with_status,
         fetch_party_info,
@@ -73,6 +78,7 @@ except ImportError:
         parse_positive_int_env,
         rate_limited_request as _rate_limited_request,
         save_json_state,
+        send_party_chat_message,
         send_party_invite,
         send_private_message,
         setup_logger,
@@ -126,6 +132,24 @@ QUEST_MAX_WAIT_HOURS = max(
 QUEST_EARLY_START_HOURS = parse_positive_int_env(
     os.getenv("HABITICA_QUEST_EARLY_START_HOURS"), 10
 )
+
+
+def _parse_non_negative_int_env(raw_value: str | None, default: int) -> int:
+    if raw_value is None or not raw_value.strip():
+        return default
+    try:
+        parsed = int(raw_value.strip())
+    except ValueError:
+        return default
+    return parsed if parsed >= 0 else default
+
+
+QUEST_REMINDER_HOURS_BEFORE = _parse_non_negative_int_env(
+    os.getenv("HABITICA_QUEST_REMINDER_HOURS_BEFORE"), 2
+)
+
+TEMPLATE_QUEST_REMINDER = (DOCUMENTS_DIR / "quest_reminder.md").read_text(encoding="utf-8")
+TEMPLATE_QUEST_STARTED = (DOCUMENTS_DIR / "quest_started.md").read_text(encoding="utf-8")
 
 AUTO_REINVITE_ENABLED = parse_bool_env(
     os.getenv("HABITICA_AUTO_REINVITE_ENABLED"), default=True
@@ -287,6 +311,92 @@ def reject_bot_quest_invite(headers: dict[str, str]) -> bool:
     return False
 
 
+def build_pending_quest_mentions(
+    quest: dict[str, Any],
+    members_full: list[dict[str, Any]],
+    bot_user_id: str | None,
+) -> list[str]:
+    quest_members = quest.get("members") or {}
+    if not isinstance(quest_members, dict):
+        return []
+
+    pending_ids = {
+        str(uid)
+        for uid, status in quest_members.items()
+        if status is None and str(uid) != bot_user_id
+    }
+    if not pending_ids:
+        return []
+
+    members_by_id = {
+        mid: member
+        for member in members_full
+        if (mid := extract_user_id(member))
+    }
+
+    mentions: list[str] = []
+    for uid in sorted(pending_ids):
+        member = members_by_id.get(uid)
+        if not member:
+            continue
+        handle = extract_username(member) or extract_user_name(member)
+        if handle:
+            mentions.append(f"@{handle}")
+    return sorted(mentions, key=str.lower)
+
+
+def should_send_quest_reminder(
+    quest: dict[str, Any],
+    first_seen_at: datetime,
+    now: datetime,
+    bot_user_id: str | None,
+    reminder_hours_before: int = 2,
+    target_utc_hour: int = 15,
+    min_wait_hours: int = 12,
+    max_wait_hours: int = 24,
+    early_start_hours: int = 10,
+) -> tuple[bool, datetime]:
+    deadline = compute_quest_deadline(
+        first_seen_at,
+        target_utc_hour=target_utc_hour,
+        min_wait_hours=min_wait_hours,
+        max_wait_hours=max_wait_hours,
+    )
+    if reminder_hours_before <= 0 or not quest.get("key") or quest.get("active"):
+        return False, deadline
+
+    quest_members = quest.get("members") or {}
+    if not isinstance(quest_members, dict):
+        return False, deadline
+
+    human_rsvps = {
+        str(uid): status
+        for uid, status in quest_members.items()
+        if str(uid) != bot_user_id
+    }
+    has_accepted = any(status is True for status in human_rsvps.values())
+    has_pending = any(status is None for status in human_rsvps.values())
+    if not has_accepted or not has_pending:
+        return False, deadline
+
+    earliest_trigger = min(
+        first_seen_at + timedelta(hours=early_start_hours),
+        deadline,
+    )
+    reminder_at = earliest_trigger - timedelta(hours=reminder_hours_before)
+    return (now >= reminder_at), deadline
+
+
+def format_quest_start_reason(reason: str, early_start_hours: int = 10) -> str:
+    if reason == "scheduled_deadline":
+        return "scheduled start time reached"
+    if reason == "early_start_all_active_responded":
+        return f"open for {early_start_hours}h+ and all recently active members responded"
+    if reason == "early_start_minority_pending":
+        return f"open for {early_start_hours}h+ and almost all recently active members responded"
+    return "automatic party rule"
+
+
 def force_start_party_quest(headers: dict[str, str]) -> bool:
     response = _rate_limited_request(
         requests.post,
@@ -308,6 +418,8 @@ def handle_party_quest(
     is_party_leader: bool,
     now: datetime,
     members_loader: Callable[[], list[dict[str, Any]]],
+    auto_force_start: bool | None = None,
+    reminder_hours_before: int | None = None,
 ) -> None:
     quest = party_info.get("quest")
     if not isinstance(quest, dict) or not quest.get("key") or quest.get("active"):
@@ -316,6 +428,7 @@ def handle_party_quest(
             quest_state.pop("quest_leader", None)
             quest_state.pop("first_seen_at", None)
             quest_state.pop("force_started", None)
+            quest_state.pop("reminder_sent", None)
         return
 
     quest_key = str(quest["key"])
@@ -339,9 +452,19 @@ def handle_party_quest(
         quest_state["quest_leader"] = quest_leader
         quest_state["first_seen_at"] = now.isoformat()
         quest_state["force_started"] = False
+        quest_state["reminder_sent"] = False
         logger.info("Tracking new pending quest '%s' (leader=%s).", quest_key, quest_leader)
 
-    if not AUTO_FORCE_START_QUEST or not is_party_leader or quest_state.get("force_started"):
+    effective_auto_start = (
+        AUTO_FORCE_START_QUEST if auto_force_start is None else auto_force_start
+    )
+    effective_reminder_hours = (
+        QUEST_REMINDER_HOURS_BEFORE
+        if reminder_hours_before is None
+        else reminder_hours_before
+    )
+
+    if not effective_auto_start or not is_party_leader or quest_state.get("force_started"):
         return
 
     try:
@@ -369,6 +492,49 @@ def handle_party_quest(
         logger.info("Triggering force-start for quest '%s' (reason=%s).", quest_key, reason)
         if force_start_party_quest(headers):
             quest_state["force_started"] = True
+            accepted_count = sum(
+                1
+                for uid, status in quest_members.items()
+                if status is True and str(uid) != HABITICA_USER_ID
+            )
+            send_party_chat_message(
+                TEMPLATE_QUEST_STARTED.format(
+                    reason_text=format_quest_start_reason(reason, QUEST_EARLY_START_HOURS),
+                    accepted_count=accepted_count,
+                ),
+                headers,
+                logger,
+            )
+        return
+
+    if not quest_state.get("reminder_sent"):
+        send_reminder, deadline = should_send_quest_reminder(
+            quest,
+            first_seen_at=first_seen_at,
+            now=now,
+            bot_user_id=HABITICA_USER_ID,
+            reminder_hours_before=effective_reminder_hours,
+            target_utc_hour=QUEST_TARGET_UTC_HOUR,
+            min_wait_hours=QUEST_MIN_WAIT_HOURS,
+            max_wait_hours=QUEST_MAX_WAIT_HOURS,
+            early_start_hours=QUEST_EARLY_START_HOURS,
+        )
+        if send_reminder:
+            if members_full is None:
+                members_full = members_loader()
+            mentions = build_pending_quest_mentions(quest, members_full, HABITICA_USER_ID)
+            if mentions:
+                reminder_msg = TEMPLATE_QUEST_REMINDER.format(
+                    mentions=" ".join(mentions),
+                    deadline_str=deadline.strftime("%Y-%m-%d %H:%M UTC"),
+                    early_start_hours=QUEST_EARLY_START_HOURS,
+                )
+                if send_party_chat_message(reminder_msg, headers, logger):
+                    quest_state["reminder_sent"] = True
+                    logger.info(
+                        "Sent pre-start quest reminder mentioning %s pending member(s).",
+                        len(mentions),
+                    )
 
 
 def fetch_inbox_messages(headers: dict[str, str]) -> list[dict[str, Any]] | None:

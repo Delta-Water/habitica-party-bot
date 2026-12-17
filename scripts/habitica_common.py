@@ -189,6 +189,15 @@ def extract_user_name(item: dict[str, Any], fallback: str = "") -> str:
     return fallback
 
 
+def extract_username(item: dict[str, Any], fallback: str = "") -> str:
+    auth = item.get("auth")
+    if isinstance(auth, dict):
+        local = auth.get("local")
+        if isinstance(local, dict) and local.get("username"):
+            return str(local["username"])
+    return fallback
+
+
 def extract_party_leader_id(party: dict[str, Any] | None) -> str | None:
     if not isinstance(party, dict):
         return None

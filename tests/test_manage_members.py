@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from scripts.habitica_common import (
     extract_last_login,
     extract_party_leader_id,
+    extract_username,
     is_member_resting,
     parse_bool_env,
     parse_habitica_timestamp,
@@ -31,11 +32,15 @@ from scripts.manage_members import (
 )
 from scripts.poll_party import (
     AUTO_FORCE_START_QUEST,
+    build_pending_quest_mentions,
     check_reinvite_eligibility,
     compute_quest_deadline,
     extract_new_incoming_messages,
+    format_quest_start_reason,
+    handle_party_quest,
     is_user_on_cooldown,
     should_force_start_quest,
+    should_send_quest_reminder,
 )
 from scripts.update_description import (
     FALLBACK_QUOTE_CONTENT,
@@ -316,6 +321,114 @@ class PollPartyTests(unittest.TestCase):
             quest, first_seen, too_early, members_full, bot_user_id="bot"
         )
         self.assertFalse(should_start_early)
+
+    def test_quest_reminder_mentions_and_timing(self) -> None:
+        first_seen = datetime(2026, 12, 16, 0, 0, 0, tzinfo=timezone.utc)
+        quest = {
+            "key": "boss1",
+            "active": False,
+            "members": {
+                "bot": False,
+                "m1": True,
+                "m2": None,
+                "m3": None,
+                "m4": False,
+            },
+        }
+        members_full = [
+            {"id": "bot", "profile": {"name": "Bot"}, "auth": {"local": {"username": "bot_user"}}},
+            {"id": "m1", "profile": {"name": "Alice"}, "auth": {"local": {"username": "alice_u"}}},
+            {"id": "m2", "profile": {"name": "Bob Display"}, "auth": {"local": {"username": "bob_handle"}}},
+            {"id": "m3", "profile": {"name": "Cara"}, "auth": {"local": {"username": "cara_u"}}},
+            {"id": "m4", "profile": {"name": "Dan"}, "auth": {"local": {"username": "dan_u"}}},
+        ]
+
+        mentions = build_pending_quest_mentions(quest, members_full, bot_user_id="bot")
+        self.assertEqual(mentions, ["@bob_handle", "@cara_u"])
+        self.assertEqual(extract_username(members_full[2]), "bob_handle")
+
+        # 7h after invite (< 10h - 2h = 8h): too early for reminder
+        send_7h, _ = should_send_quest_reminder(
+            quest, first_seen, datetime(2026, 12, 16, 7, 0, 0, tzinfo=timezone.utc), "bot", reminder_hours_before=2
+        )
+        self.assertFalse(send_7h)
+
+        # 8h after invite (== 10h - 2h): send reminder
+        send_8h, deadline = should_send_quest_reminder(
+            quest, first_seen, datetime(2026, 12, 16, 8, 0, 0, tzinfo=timezone.utc), "bot", reminder_hours_before=2
+        )
+        self.assertTrue(send_8h)
+        self.assertEqual(deadline, datetime(2026, 12, 16, 15, 0, 0, tzinfo=timezone.utc))
+
+        # Disabled when reminder_hours_before == 0
+        send_disabled, _ = should_send_quest_reminder(
+            quest, first_seen, datetime(2026, 12, 16, 9, 0, 0, tzinfo=timezone.utc), "bot", reminder_hours_before=0
+        )
+        self.assertFalse(send_disabled)
+
+    def test_handle_party_quest_sends_reminder_once_and_start_notice(self) -> None:
+        first_seen = datetime(2026, 12, 16, 0, 0, 0, tzinfo=timezone.utc)
+        at_8h = datetime(2026, 12, 16, 8, 30, 0, tzinfo=timezone.utc)
+        at_15h = datetime(2026, 12, 16, 15, 5, 0, tzinfo=timezone.utc)
+
+        party_info = {
+            "quest": {
+                "key": "boss1",
+                "leader": "m1",
+                "active": False,
+                "members": {"bot": False, "m1": True, "m2": None},
+            }
+        }
+        members_full = [
+            {"id": "bot", "profile": {"name": "Bot"}, "auth": {"local": {"username": "bot_u"}}},
+            {"id": "m1", "profile": {"name": "Alice"}, "auth": {"local": {"username": "alice_u"}}},
+            {"id": "m2", "profile": {"name": "Bob"}, "auth": {"local": {"username": "bob_u"}}},
+        ]
+        quest_state = {
+            "quest_key": "boss1",
+            "quest_leader": "m1",
+            "first_seen_at": first_seen.isoformat(),
+            "force_started": False,
+            "reminder_sent": False,
+        }
+        sent_messages: list[str] = []
+
+        def fake_chat(msg: str, _headers: dict, _logger: object) -> bool:
+            sent_messages.append(msg)
+            return True
+
+        with (
+            patch("scripts.poll_party.HABITICA_USER_ID", "bot"),
+            patch("scripts.poll_party.send_party_chat_message", side_effect=fake_chat),
+            patch("scripts.poll_party.force_start_party_quest", return_value=True) as mock_force,
+        ):
+            # At 8.5h: sends reminder mentioning @bob_u once
+            handle_party_quest(
+                party_info, {}, quest_state, True, at_8h, lambda: members_full,
+                auto_force_start=True, reminder_hours_before=2,
+            )
+            self.assertEqual(len(sent_messages), 1)
+            self.assertIn("@bob_u", sent_messages[0])
+            self.assertTrue(quest_state["reminder_sent"])
+            mock_force.assert_not_called()
+
+            # Repeat poll at 8.5h: does not resend reminder
+            handle_party_quest(
+                party_info, {}, quest_state, True, at_8h, lambda: members_full,
+                auto_force_start=True, reminder_hours_before=2,
+            )
+            self.assertEqual(len(sent_messages), 1)
+
+            # At 15:05 UTC: force-starts and sends quest started notice
+            handle_party_quest(
+                party_info, {}, quest_state, True, at_15h, lambda: members_full,
+                auto_force_start=True, reminder_hours_before=2,
+            )
+            mock_force.assert_called_once()
+            self.assertTrue(quest_state["force_started"])
+            self.assertEqual(len(sent_messages), 2)
+            self.assertIn("Quest Started", sent_messages[1])
+            self.assertIn(format_quest_start_reason("scheduled_deadline"), sent_messages[1])
 
     def test_reinvite_eligibility_cooldown_and_watermark(self) -> None:
         removed = {
