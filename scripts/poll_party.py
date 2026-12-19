@@ -48,10 +48,12 @@ try:
         load_removed_members,
         merge_pending_user_ids,
         prune_removed_members,
+        render_welcome_message,
         save_invite_queue,
         save_removed_members,
         update_invite_record,
     )
+    from scripts.update_description import sync_party_description
 except ImportError:
     from habitica_common import (
         DOCUMENTS_DIR,
@@ -94,13 +96,16 @@ except ImportError:
         load_removed_members,
         merge_pending_user_ids,
         prune_removed_members,
+        render_welcome_message,
         save_invite_queue,
         save_removed_members,
         update_invite_record,
     )
+    from update_description import sync_party_description
 
 QUEST_STATE_PATH = STATE_DIR / "quest_state.json"
 REINVITE_STATE_PATH = STATE_DIR / "reinvite_state.json"
+MEMBER_STATE_PATH = STATE_DIR / "member_state.json"
 
 MAX_PROCESSED_MESSAGE_IDS = 200
 MAX_REINVITES_PER_RUN = 5
@@ -166,6 +171,13 @@ REINVITE_MAX_AUTO_REJOINS = parse_positive_int_env(
 )
 REINVITE_COOLDOWN_HOURS = parse_positive_int_env(
     os.getenv("HABITICA_REINVITE_COOLDOWN_HOURS"), 24
+)
+
+POLL_WELCOME_NEW_MEMBERS = parse_bool_env(
+    os.getenv("HABITICA_POLL_WELCOME_NEW_MEMBERS"), default=True
+)
+POLL_UPDATE_DESCRIPTION = parse_bool_env(
+    os.getenv("HABITICA_POLL_UPDATE_DESCRIPTION"), default=True
 )
 
 
@@ -883,6 +895,109 @@ def handle_inbox_reinvites(
     mark_inbox_read(headers)
 
 
+def detect_newly_joined_members(
+    members_full: list[dict[str, Any]],
+    known_member_ids: set[str],
+    invite_queue: list[dict[str, Any]],
+    bot_user_id: str | None,
+    is_first_run: bool = False,
+) -> tuple[list[dict[str, str]], list[str]]:
+    current_ids: list[str] = []
+    pending_queue_ids = {
+        str(record["user_id"])
+        for record in invite_queue
+        if record.get("status") == "pending" and record.get("user_id")
+    }
+
+    newly_joined: list[dict[str, str]] = []
+    for member in members_full:
+        mid = extract_user_id(member)
+        if not mid:
+            continue
+        current_ids.append(mid)
+        if bot_user_id and mid == bot_user_id:
+            continue
+
+        if is_first_run:
+            is_new = mid in pending_queue_ids
+        else:
+            is_new = mid not in known_member_ids
+
+        if is_new:
+            newly_joined.append(
+                {
+                    "id": mid,
+                    "name": extract_user_name(member, mid),
+                    "username": extract_username(member),
+                }
+            )
+
+    newly_joined.sort(key=lambda item: item["name"].lower())
+    return newly_joined, sorted(set(current_ids))
+
+
+def handle_member_welcomes(
+    headers: dict[str, str],
+    now: datetime,
+    members_loader: Callable[[], list[dict[str, Any]]],
+    bot_user_id: str | None = HABITICA_USER_ID,
+) -> list[dict[str, str]]:
+    if not POLL_WELCOME_NEW_MEMBERS:
+        return []
+
+    members_full = members_loader()
+    if not members_full:
+        return []
+
+    is_first_run = not MEMBER_STATE_PATH.exists()
+    member_state = load_json_state(MEMBER_STATE_PATH, {}, logger)
+    known_ids = (
+        {str(uid) for uid in member_state.get("known_member_ids", []) if uid}
+        if isinstance(member_state, dict)
+        else set()
+    )
+
+    invite_queue = load_invite_queue()
+    newly_joined, current_ids = detect_newly_joined_members(
+        members_full,
+        known_member_ids=known_ids,
+        invite_queue=invite_queue,
+        bot_user_id=bot_user_id,
+        is_first_run=is_first_run,
+    )
+
+    if newly_joined:
+        queue_changed = False
+        for user in newly_joined:
+            existing = next(
+                (item for item in invite_queue if item.get("user_id") == user["id"]),
+                None,
+            )
+            if existing is not None and existing.get("status") != "joined":
+                update_invite_record(
+                    invite_queue,
+                    user["id"],
+                    user["name"],
+                    "joined",
+                    "User joined the current party (welcomed via poll).",
+                )
+                queue_changed = True
+        if queue_changed:
+            save_invite_queue(invite_queue)
+
+        if send_party_chat_message(render_welcome_message(newly_joined), headers, logger):
+            logger.info("Welcomed %s newly joined member(s).", len(newly_joined))
+
+    save_json_state(
+        MEMBER_STATE_PATH,
+        {
+            "known_member_ids": current_ids,
+            "updated_at": now.isoformat(),
+        },
+    )
+    return newly_joined
+
+
 def main() -> None:
     validate_credentials(HABITICA_USER_ID, HABITICA_API_KEY)
     headers = build_habitica_headers(HABITICA_USER_ID, HABITICA_API_KEY)
@@ -920,6 +1035,22 @@ def main() -> None:
         members_loader=load_members_once,
     )
     save_json_state(QUEST_STATE_PATH, quest_state)
+
+    handle_member_welcomes(
+        headers=headers,
+        now=now,
+        members_loader=load_members_once,
+        bot_user_id=HABITICA_USER_ID,
+    )
+
+    if POLL_UPDATE_DESCRIPTION:
+        sync_party_description(
+            headers=headers,
+            own_user_id=HABITICA_USER_ID,
+            party_info=party_info,
+            members_full=load_members_once(),
+            now=now,
+        )
 
     handle_inbox_reinvites(
         headers=headers,

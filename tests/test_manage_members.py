@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
@@ -29,12 +31,14 @@ from scripts.manage_members import (
     merge_pending_user_ids,
     prune_removed_members,
     reconcile_invite_queue,
+    render_welcome_message,
 )
 from scripts.poll_party import (
     DEFAULT_AUTO_FORCE_START_QUEST,
     build_pending_quest_mentions,
     check_reinvite_eligibility,
     compute_quest_deadline,
+    detect_newly_joined_members,
     extract_new_incoming_messages,
     format_quest_start_reason,
     handle_party_quest,
@@ -47,6 +51,7 @@ from scripts.update_description import (
     FALLBACK_QUOTE_TRANSLATION,
     format_duration,
     format_member_activity_line,
+    get_cached_daily_quote,
     render_party_description,
     resolve_daily_quote,
 )
@@ -458,6 +463,56 @@ class PollPartyTests(unittest.TestCase):
         ]
         incoming = extract_new_incoming_messages(messages, state, own_user_id="bot")
         self.assertEqual([m["id"] for m in incoming], ["fresh-msg"])
+
+    def test_detect_newly_joined_members_first_run_and_subsequent(self) -> None:
+        members_full = [
+            {"id": "bot", "profile": {"name": "Bot"}, "auth": {"local": {"username": "bot_u"}}},
+            {"id": "vet", "profile": {"name": "Veteran"}, "auth": {"local": {"username": "vet_u"}}},
+            {"id": "new1", "profile": {"name": "Drax"}, "auth": {"local": {"username": "sumeets"}}},
+        ]
+        invite_queue = [{"user_id": "new1", "status": "pending"}]
+
+        # First run: only welcomes pending queue joiner, not veterans
+        first_new, all_ids = detect_newly_joined_members(
+            members_full, known_member_ids=set(), invite_queue=invite_queue, bot_user_id="bot", is_first_run=True
+        )
+        self.assertEqual([u["id"] for u in first_new], ["new1"])
+        self.assertEqual(first_new[0]["username"], "sumeets")
+        self.assertEqual(all_ids, ["bot", "new1", "vet"])
+
+        # Subsequent run: detects manually invited newcomer not in invite_queue
+        members_later = members_full + [
+            {"id": "manual", "profile": {"name": "Guest"}, "auth": {"local": {"username": "guest_u"}}}
+        ]
+        later_new, _ = detect_newly_joined_members(
+            members_later, known_member_ids=set(all_ids), invite_queue=[], bot_user_id="bot", is_first_run=False
+        )
+        self.assertEqual([u["id"] for u in later_new], ["manual"])
+        welcome_text = render_welcome_message(later_new)
+        self.assertIn("@guest_u", welcome_text)
+
+    def test_daily_quote_cache_fetches_once_per_utc_day(self) -> None:
+        day1 = datetime(2026, 12, 19, 10, 0, 0, tzinfo=timezone.utc)
+        day1_later = datetime(2026, 12, 19, 22, 0, 0, tzinfo=timezone.utc)
+        day2 = datetime(2026, 12, 20, 0, 15, 0, tzinfo=timezone.utc)
+        calls = 0
+
+        def fake_fetch() -> dict:
+            nonlocal calls
+            calls += 1
+            return {"content": f"Quote {calls}", "note": f"译文 {calls}"}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = Path(tmpdir) / "daily_quote.json"
+            with patch("scripts.update_description.DAILY_QUOTE_CACHE_PATH", cache_path):
+                q1 = get_cached_daily_quote(now=day1, fetcher=fake_fetch)
+                q2 = get_cached_daily_quote(now=day1_later, fetcher=fake_fetch)
+                q3 = get_cached_daily_quote(now=day2, fetcher=fake_fetch)
+
+        self.assertEqual(q1, ("Quote 1", "译文 1"))
+        self.assertEqual(q2, ("Quote 1", "译文 1"))
+        self.assertEqual(q3, ("Quote 2", "译文 2"))
+        self.assertEqual(calls, 2)
 
 
 class CommonAndTemplateTests(unittest.TestCase):

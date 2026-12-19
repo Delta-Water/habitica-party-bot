@@ -15,7 +15,7 @@ Lightweight Python automation for managing a Habitica party: member activity che
 - **Invite Queue Reconciliation & Recruiting**: Tracks invitations in `state/invite_queue.json`, resolves joined (with a welcome message), joined-other-party, deleted-account (`404`), and declined/expired invites, and invites eligible `looking-for-party` players safely within party limits.
 - **Bounded Self-Service PM Auto-Reinvite**: Polls `GET /api/v3/inbox/messages` so previously removed members can send any PM to receive a fresh invite automatically—protected by first-run inbox watermarking, a 180-day allowlist window, max auto-rejoin cap (`2`), 24h per-user cooldown, other-party checks, and capacity guards.
 - **Bot Quest Hygiene (Optional Auto Force-Start & Notices)**: Keeps the bot resting in the Inn and auto-rejects pending quest invites for the bot so it never stalls quests. Automatic quest force-start (`HABITICA_AUTO_FORCE_START_QUEST`) is disabled by default; when enabled, the bot sends a pre-start `@username` reminder to unresponded members and posts a brief party chat notice when force-starting.
-- **Daily Description Updates & Sanitized Logging**: Renders the daily quote (with fallback) and human-only member activity board (marking `(Resting)`), with rotating logs that redact sensitive HTTP headers.
+- **15-Minute Welcome & Party Description Refresh**: Reuses a single batched member fetch every 15 minutes to welcome any newly joined member (bot-invited or manually invited) with an `@username` mention and refresh the human-only Member Activity board (marking `(Resting)`), while caching the daily quote once per UTC day.
 
 ## Resting in the Inn (Pause Damage)
 
@@ -51,7 +51,7 @@ Habitica's former **Rest in the Inn** feature is now labeled **Pause Damage** in
 3. **Recommended Schedule**
 
    - **Daily** (e.g. `00:00 UTC`): `python start.py` (`manage_members.py` + `update_description.py`)
-   - **Every 15 minutes**: `python scripts/poll_party.py` (bot Inn/quest hygiene, PM auto-reinvite, and optional auto quest force-start; only 2 GET requests when idle)
+   - **Every 15 minutes**: `python scripts/poll_party.py` (new member welcomes, party description activity refresh, bot Inn/quest hygiene, PM auto-reinvite, and optional auto quest force-start; only 4 Habitica requests when idle)
 
 4. **Run Tests**
 

@@ -20,6 +20,7 @@ try:
         extract_party_leader_id,
         extract_user_id,
         extract_user_name,
+        extract_username,
         fetch_current_party_invites,
         fetch_member_profile_with_status,
         fetch_party_info,
@@ -57,6 +58,7 @@ except ImportError:
         extract_party_leader_id,
         extract_user_id,
         extract_user_name,
+        extract_username,
         fetch_current_party_invites,
         fetch_member_profile_with_status,
         fetch_party_info,
@@ -481,15 +483,22 @@ def send_invite_summary(invited_users: list[dict[str, str]]) -> None:
     send_party_chat(TEMPLATE_NEW.format(list_str=list_str))
 
 
+def format_welcome_member_line(user: dict[str, str]) -> str:
+    username = (user.get("username") or "").strip()
+    mention = f" (@{username})" if username else ""
+    return f"- [{user['name']}](https://habitica.com/profile/{user['id']}){mention}"
+
+
+def render_welcome_message(joined_users: list[dict[str, str]]) -> str:
+    list_str = "\n\n".join(format_welcome_member_line(user) for user in joined_users)
+    return TEMPLATE_WELCOME.format(list_str=list_str)
+
+
 def send_welcome_summary(joined_users: list[dict[str, str]]) -> None:
     if not joined_users:
         return
 
-    list_str = "\n\n".join(
-        f"- [{user['name']}](https://habitica.com/profile/{user['id']})"
-        for user in joined_users
-    )
-    send_party_chat(TEMPLATE_WELCOME.format(list_str=list_str))
+    send_party_chat(render_welcome_message(joined_users))
 
 
 def get_inactive_party_members(
@@ -729,6 +738,15 @@ def search_and_invite_users(
     save_invite_queue(invite_queue)
 
     if newly_joined:
+        members_by_id = {
+            mid: member
+            for member in party_members
+            if (mid := extract_user_id(member))
+        }
+        for user in newly_joined:
+            member_obj = members_by_id.get(user["id"])
+            if member_obj:
+                user["username"] = extract_username(member_obj)
         send_welcome_summary(newly_joined)
 
     if not api_invites_ok:
